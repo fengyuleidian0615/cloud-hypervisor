@@ -866,7 +866,7 @@ impl PlatformConfig {
                 .to_string();
 
             if cfg!(feature = "tdx") {
-                syntax.push_str(",tdx=on|off");
+                syntax.push_str(",tdx=on|off,quote_generation_socket=<qgs_unix_socket_path>");
             }
 
             if cfg!(feature = "sev_snp") {
@@ -938,6 +938,8 @@ impl PlatformConfig {
         }
         #[cfg(feature = "tdx")]
         parser.add("tdx");
+        #[cfg(feature = "tdx")]
+        parser.add("quote_generation_socket");
         #[cfg(feature = "sev_snp")]
         parser.add("sev_snp");
         parser.parse(platform).map_err(Error::ParsePlatform)?;
@@ -977,6 +979,10 @@ impl PlatformConfig {
             .map_err(Error::ParsePlatform)?
             .unwrap_or(Toggle(false))
             .0;
+        #[cfg(feature = "tdx")]
+        let tdx_quote_generation_socket = parser
+            .convert::<PathBuf>("quote_generation_socket")
+            .map_err(Error::ParsePlatform)?;
         #[cfg(feature = "sev_snp")]
         let sev_snp = parser
             .convert::<Toggle>("sev_snp")
@@ -1001,6 +1007,8 @@ impl PlatformConfig {
             iommufd_fd,
             #[cfg(feature = "tdx")]
             tdx,
+            #[cfg(feature = "tdx")]
+            tdx_quote_generation_socket,
             #[cfg(feature = "sev_snp")]
             sev_snp,
             vfio_p2p_dma,
@@ -5321,6 +5329,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             chassis_asset_tag: None,
             #[cfg(feature = "tdx")]
             tdx: false,
+            #[cfg(feature = "tdx")]
+            tdx_quote_generation_socket: None,
             #[cfg(feature = "sev_snp")]
             sev_snp: false,
         }

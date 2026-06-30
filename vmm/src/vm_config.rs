@@ -158,6 +158,12 @@ pub struct PlatformConfig {
     #[cfg(feature = "tdx")]
     #[serde(default)]
     pub tdx: bool,
+    // Unix socket path of the Quote Generation Service (QGS) used to answer
+    // `TDG.VP.VMCALL<GetQuote>` requests. When unset, GetQuote requests are
+    // completed with the GHCI `QGS_UNAVAILABLE` status.
+    #[cfg(feature = "tdx")]
+    #[serde(default)]
+    pub tdx_quote_generation_socket: Option<PathBuf>,
     #[cfg(feature = "sev_snp")]
     #[serde(default)]
     pub sev_snp: bool,
