@@ -973,6 +973,8 @@ impl CpuManager {
             let phys_bits = physical_bits(hypervisor, self.config.max_phys_bits);
             arch::generate_common_cpuid(
                 hypervisor,
+                #[cfg(feature = "tdx")]
+                Some(self.vm.as_ref()),
                 &arch::CpuidConfig {
                     phys_bits,
                     kvm_hyperv: self.config.kvm_hyperv,
