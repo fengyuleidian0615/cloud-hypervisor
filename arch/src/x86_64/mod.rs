@@ -944,6 +944,7 @@ pub fn configure_vcpu(
     topology: (u16, u16, u16, u16),
     nested: bool,
     setup_registers: bool,
+    tdx_enabled: bool,
 ) -> super::Result<()> {
     let x2apic_id = get_x2apic_id(id, Some(topology));
 
@@ -1029,7 +1030,12 @@ pub fn configure_vcpu(
         }
         regs::setup_fpu(vcpu).map_err(Error::FpuConfiguration)?;
     }
-    interrupts::set_lint(vcpu).map_err(|e| Error::LocalIntConfiguration(e.into()))?;
+    // For TDX, the vCPU's local APIC state is owned by the TDX module and is not
+    // accessible via KVM_GET_LAPIC/KVM_SET_LAPIC (the vCPU is guest-state
+    // protected), so skip the LINT setup that those ioctls back.
+    if !tdx_enabled {
+        interrupts::set_lint(vcpu).map_err(|e| Error::LocalIntConfiguration(e.into()))?;
+    }
     Ok(())
 }
 
