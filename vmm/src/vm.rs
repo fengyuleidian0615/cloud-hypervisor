@@ -848,7 +848,6 @@ impl Vm {
     ) -> Result<()> {
         if config.lock().unwrap().is_tdx_enabled() {
             let cpuid = cpu_manager.lock().unwrap().common_cpuid();
-            let max_vcpus = cpu_manager.lock().unwrap().max_vcpus();
             let (mrconfigid, mrowner, mrownerconfig) = config
                 .lock()
                 .unwrap()
@@ -857,7 +856,7 @@ impl Vm {
                 .expect("TDX requires a platform configuration")
                 .tdx_measurements()
                 .map_err(Error::ConfigValidation)?;
-            vm.tdx_init(&cpuid, max_vcpus, &mrconfigid, &mrowner, &mrownerconfig)
+            vm.tdx_init(&cpuid, &mrconfigid, &mrowner, &mrownerconfig)
                 .map_err(Error::InitializeTdxVm)?;
         }
         Ok(())
