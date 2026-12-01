@@ -269,6 +269,12 @@ pub struct PlatformConfig {
     #[cfg(feature = "tdx")]
     #[serde(default)]
     pub tdx_mrownerconfig: Option<String>,
+    // Map all guest RAM with `KVM_PRE_FAULT_MEMORY` before the guest starts,
+    // so that the guest accepting memory doesn't exit to the host for every
+    // page. This allocates all guest memory up front.
+    #[cfg(feature = "tdx")]
+    #[serde(default)]
+    pub tdx_prefault_memory: bool,
     #[cfg(feature = "sev_snp")]
     #[serde(default)]
     pub sev_snp: bool,

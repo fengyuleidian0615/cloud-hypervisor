@@ -129,6 +129,8 @@ pub use kvm_bindings::{
     kvm_irq_routing, kvm_irq_routing_entry, kvm_mp_state, kvm_run, kvm_userspace_memory_region,
     kvm_userspace_memory_region2,
 };
+#[cfg(feature = "tdx")]
+use kvm_bindings::{KVM_CAP_PRE_FAULT_MEMORY, KVM_X86_TDX_VM, KVMIO, kvm_pre_fault_memory};
 #[cfg(target_arch = "aarch64")]
 use kvm_bindings::{
     KVM_GUESTDBG_USE_HW, KVM_NR_SPSR, KVM_REG_ARM_COPROC_MASK, KVM_REG_ARM_CORE, KVM_REG_ARM64,
@@ -140,8 +142,6 @@ use kvm_bindings::{
 };
 #[cfg(target_arch = "riscv64")]
 use kvm_bindings::{KVM_REG_RISCV_CORE, KVM_REG_RISCV_TIMER, kvm_riscv_core};
-#[cfg(feature = "tdx")]
-use kvm_bindings::{KVM_X86_TDX_VM, KVMIO};
 #[cfg(target_arch = "x86_64")]
 use kvm_bindings::{Xsave as xsave2, kvm_xsave2};
 pub use kvm_ioctls::{self, Cap, Kvm, VcpuExit};
@@ -153,7 +153,10 @@ use vmm_sys_util::ioctl::ioctl_with_ref;
 #[cfg(target_arch = "x86_64")]
 use vmm_sys_util::{fam::FamStruct, ioctl_io_nr, ioctl_iow_nr};
 #[cfg(feature = "tdx")]
-use vmm_sys_util::{ioctl::ioctl_with_val, ioctl_iowr_nr};
+use vmm_sys_util::{
+    ioctl::{ioctl_with_mut_ref, ioctl_with_val},
+    ioctl_iowr_nr,
+};
 
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 use crate::RegList;
@@ -281,6 +284,9 @@ const TDG_VP_VMCALL_ALIGN_ERROR: u64 = 0x8000000000000002;
 
 #[cfg(feature = "tdx")]
 ioctl_iowr_nr!(KVM_MEMORY_ENCRYPT_OP, KVMIO, 0xba, raw::c_ulong);
+// kvm-ioctls does not wrap KVM_PRE_FAULT_MEMORY.
+#[cfg(feature = "tdx")]
+ioctl_iowr_nr!(KVM_PRE_FAULT_MEMORY, KVMIO, 0xd5, kvm_pre_fault_memory);
 
 // Trust Domain eXtension sub-ioctl() commands, matching `enum kvm_tdx_cmd_id`
 // in the upstream Linux 6.16 UAPI (arch/x86/include/uapi/asm/kvm.h).
@@ -1657,6 +1663,11 @@ impl vm::Vm for KvmVm {
     fn tdx_finalize(&self) -> vm::Result<()> {
         tdx_command(&self.fd.as_raw_fd(), TdxCommand::Finalize, 0, ptr::null())
             .map_err(vm::HypervisorVmError::FinalizeTdx)
+    }
+
+    #[cfg(feature = "tdx")]
+    fn tdx_prefault_memory_supported(&self) -> bool {
+        self.fd.check_extension_raw(KVM_CAP_PRE_FAULT_MEMORY.into()) > 0
     }
 
     #[cfg(feature = "tdx")]
@@ -3834,6 +3845,48 @@ impl cpu::Vcpu for KvmVcpu {
             (&raw mut data).cast(),
         )
         .map_err(cpu::HypervisorCpuError::InitializeTdxMemoryRegion)
+    }
+
+    ///
+    /// Map a range of TD private memory into the Secure-EPT via this vCPU.
+    ///
+    #[cfg(feature = "tdx")]
+    fn tdx_prefault_memory(&self, guest_address: u64, size: u64) -> cpu::Result<u64> {
+        const PAGE_SIZE: u64 = 4096;
+
+        let mut range = kvm_pre_fault_memory {
+            gpa: guest_address,
+            size,
+            ..Default::default()
+        };
+        let mut mapped = 0;
+
+        while range.size != 0 {
+            let left = range.size;
+            // SAFETY: FFI call with a valid kvm_pre_fault_memory, which KVM
+            // updates in place with the range left to process.
+            let ret = unsafe { ioctl_with_mut_ref(&self.fd, KVM_PRE_FAULT_MEMORY(), &mut range) };
+            // The leftover range is written back even on failure.
+            mapped += left - range.size;
+            if ret >= 0 {
+                continue;
+            }
+
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::EINTR | libc::EAGAIN) => {}
+                // Not backed by private memory, skip the page.
+                Some(libc::ENOENT | libc::EFAULT) => {
+                    range.gpa += PAGE_SIZE;
+                    range.size -= PAGE_SIZE.min(range.size);
+                }
+                _ => {
+                    return Err(cpu::HypervisorCpuError::PrefaultTdxMemory(range.gpa, err));
+                }
+            }
+        }
+
+        Ok(mapped)
     }
 
     ///

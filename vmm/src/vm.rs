@@ -2724,6 +2724,31 @@ impl Vm {
         Ok(())
     }
 
+    /// Prefault the RAM left for the guest to accept, i.e. the boot RAM that
+    /// is not part of the initial TD image.
+    #[cfg(feature = "tdx")]
+    fn prefault_tdx_memory(&self, sections: &[arch::x86_64::tdx::TdvfSection]) {
+        if !self.vm.tdx_prefault_memory_supported() {
+            warn!("TDX: KVM_PRE_FAULT_MEMORY is not supported, ignoring prefault_memory=on");
+            return;
+        }
+
+        let boot_guest_memory = self.memory_manager.lock().unwrap().boot_guest_memory();
+        let mut sorted_sections = sections.to_vec();
+        sorted_sections.sort_by_key(|section| section.address);
+        sorted_sections.reverse();
+
+        let ranges: Vec<(u64, u64)> = Vm::hob_memory_resources(sorted_sections, &boot_guest_memory)
+            .into_iter()
+            .filter_map(|(start, size, ram)| ram.then_some((start, size)))
+            .collect();
+
+        self.cpu_manager
+            .lock()
+            .unwrap()
+            .prefault_tdx_memory(&ranges);
+    }
+
     // Creates ACPI tables
     // In case of TDX being used, this is a no-op since the tables will be
     // created and passed when populating the HOB.
@@ -2950,6 +2975,17 @@ impl Vm {
             self.init_tdx_memory(&sections)?;
             // With TDX memory and CPU state configured TDX setup is complete
             self.vm.tdx_finalize().map_err(Error::FinalizeTdx)?;
+
+            if self
+                .config
+                .lock()
+                .unwrap()
+                .platform
+                .as_ref()
+                .is_some_and(|p| p.tdx_prefault_memory)
+            {
+                self.prefault_tdx_memory(&sections);
+            }
         }
 
         // Resume the vm for MSHV

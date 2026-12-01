@@ -477,6 +477,12 @@ pub trait Vm: Send + Sync + Any {
         unimplemented!()
     }
     #[cfg(feature = "tdx")]
+    /// Whether TD private memory can be prefaulted (see
+    /// `Vcpu::tdx_prefault_memory`)
+    fn tdx_prefault_memory_supported(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "tdx")]
     /// Retrieve the TDX capabilities supported for this VM
     fn tdx_capabilities(&self) -> result::Result<TdxCapabilities, HypervisorError> {
         unimplemented!()

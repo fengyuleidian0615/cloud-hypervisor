@@ -900,6 +900,7 @@ impl PlatformConfig {
                 );
                 syntax.push_str(",mrconfigid=<hex_sha384>,mrowner=<hex_sha384>");
                 syntax.push_str(",mrownerconfig=<hex_sha384>");
+                syntax.push_str(",prefault_memory=on|off");
             }
 
             if cfg!(feature = "sev_snp") {
@@ -979,6 +980,8 @@ impl PlatformConfig {
         parser.add("mrowner");
         #[cfg(feature = "tdx")]
         parser.add("mrownerconfig");
+        #[cfg(feature = "tdx")]
+        parser.add("prefault_memory");
         #[cfg(feature = "sev_snp")]
         parser.add("sev_snp");
         parser.parse(platform).map_err(Error::ParsePlatform)?;
@@ -1034,6 +1037,12 @@ impl PlatformConfig {
         let tdx_mrownerconfig = parser
             .convert::<String>("mrownerconfig")
             .map_err(Error::ParsePlatform)?;
+        #[cfg(feature = "tdx")]
+        let tdx_prefault_memory = parser
+            .convert::<Toggle>("prefault_memory")
+            .map_err(Error::ParsePlatform)?
+            .unwrap_or(Toggle(false))
+            .0;
         #[cfg(feature = "sev_snp")]
         let sev_snp = parser
             .convert::<Toggle>("sev_snp")
@@ -1066,6 +1075,8 @@ impl PlatformConfig {
             tdx_mrowner,
             #[cfg(feature = "tdx")]
             tdx_mrownerconfig,
+            #[cfg(feature = "tdx")]
+            tdx_prefault_memory,
             #[cfg(feature = "sev_snp")]
             sev_snp,
             vfio_p2p_dma,
@@ -5195,6 +5206,16 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
         Ok(())
     }
 
+    #[cfg(feature = "tdx")]
+    #[test]
+    fn test_platform_tdx_prefault_memory() -> Result<()> {
+        assert!(!PlatformConfig::parse("tdx=on")?.tdx_prefault_memory);
+        assert!(PlatformConfig::parse("tdx=on,prefault_memory=on")?.tdx_prefault_memory);
+        assert!(!PlatformConfig::parse("tdx=on,prefault_memory=off")?.tdx_prefault_memory);
+
+        Ok(())
+    }
+
     #[test]
     fn test_vsock_parsing() -> Result<()> {
         // socket and cid is required
@@ -5870,6 +5891,8 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             tdx_mrowner: None,
             #[cfg(feature = "tdx")]
             tdx_mrownerconfig: None,
+            #[cfg(feature = "tdx")]
+            tdx_prefault_memory: false,
             #[cfg(feature = "sev_snp")]
             sev_snp: false,
         }

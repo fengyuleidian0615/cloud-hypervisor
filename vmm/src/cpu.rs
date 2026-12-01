@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::mem::zeroed;
 use std::os::unix::thread::JoinHandleExt;
+#[cfg(feature = "tdx")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::{any, cmp, hint, io, panic, result, thread, time};
@@ -123,6 +125,12 @@ macro_rules! extract_bits_64_without_offset {
 }
 
 pub const CPU_MANAGER_ACPI_SIZE: usize = 0xc;
+
+/// Size of the chunks handed out to the TDX prefault threads one at a time.
+/// They are aligned so that two threads never work under the same S-EPT leaf
+/// page.
+#[cfg(feature = "tdx")]
+const TDX_PREFAULT_CHUNK_SIZE: u64 = 64 << 20;
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -1792,6 +1800,89 @@ impl CpuManager {
                 .tdx_init_memory_region(host_address, guest_address, size, measure)
                 .map_err(Error::InitializeTdxMemoryRegion)
         }
+    }
+
+    /// Split `(address, size)` ranges into chunks that do not cross a
+    /// `TDX_PREFAULT_CHUNK_SIZE` boundary.
+    #[cfg(feature = "tdx")]
+    fn tdx_prefault_chunks(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let mut chunks = Vec::new();
+        for &(start, size) in ranges {
+            let end = start + size;
+            let mut gpa = start;
+            while gpa < end {
+                let next = cmp::min(
+                    end,
+                    (gpa & !(TDX_PREFAULT_CHUNK_SIZE - 1)) + TDX_PREFAULT_CHUNK_SIZE,
+                );
+                chunks.push((gpa, next - gpa));
+                gpa = next;
+            }
+        }
+        chunks
+    }
+
+    /// Map the not-yet-accepted TD RAM `(address, size)` ranges into the
+    /// S-EPT (TDH.MEM.PAGE.AUG) up front, so that the guest's
+    /// TDG.MEM.PAGE.ACCEPT doesn't take an EPT violation exit for every page.
+    /// This is best effort: anything that can't be mapped here is faulted in
+    /// on demand as usual.
+    ///
+    /// `KVM_PRE_FAULT_MEMORY` is a vCPU ioctl, so use one thread per vCPU.
+    #[cfg(feature = "tdx")]
+    pub fn prefault_tdx_memory(&self, ranges: &[(u64, u64)]) {
+        let start = time::Instant::now();
+        let chunks = Self::tdx_prefault_chunks(ranges);
+        let next_chunk = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+
+        let prefault = |vcpu: &Mutex<Vcpu>| {
+            let vcpu = vcpu.lock().unwrap();
+            let (mut done, mut skipped) = (0, 0);
+            while !failed.load(Ordering::Relaxed) {
+                let Some(&(gpa, size)) = chunks.get(next_chunk.fetch_add(1, Ordering::Relaxed))
+                else {
+                    break;
+                };
+                match vcpu.vcpu.tdx_prefault_memory(gpa, size) {
+                    Ok(mapped) => {
+                        done += mapped;
+                        skipped += size - mapped;
+                    }
+                    Err(e) => {
+                        warn!("TDX: {:#}", anyhow::Error::from(e));
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            (done, skipped)
+        };
+
+        let (mut done, mut skipped, mut threads) = (0u64, 0u64, 0);
+        thread::scope(|scope| {
+            let handles: Vec<_> = self
+                .vcpus
+                .iter()
+                .filter_map(|vcpu| {
+                    thread::Builder::new()
+                        .name("tdx-prefault".to_string())
+                        .spawn_scoped(scope, || prefault(vcpu))
+                        .inspect_err(|e| warn!("TDX: failed to spawn prefault thread: {e}"))
+                        .ok()
+                })
+                .collect();
+            threads = handles.len();
+            for handle in handles {
+                let (thread_done, thread_skipped) = handle.join().unwrap();
+                done += thread_done;
+                skipped += thread_skipped;
+            }
+        });
+
+        info!(
+            "TDX: prefaulted {done:#x} bytes, skipped {skipped:#x} bytes, {threads} threads, in {} ms",
+            start.elapsed().as_millis()
+        );
     }
 
     /// Cross-check the CPUID the TDX module virtualizes for a TD vCPU
@@ -3604,6 +3695,32 @@ mod unit_tests {
     use hypervisor::arch::x86::{FpuState, LapicState};
     use hypervisor::{HypervisorVmConfig, StandardRegisters};
     use linux_loader::loader::bootparam::setup_header;
+
+    #[cfg(feature = "tdx")]
+    #[test]
+    fn test_tdx_prefault_chunks() {
+        use super::{CpuManager, TDX_PREFAULT_CHUNK_SIZE as CHUNK};
+
+        assert!(CpuManager::tdx_prefault_chunks(&[]).is_empty());
+
+        // Ranges are split at chunk-aligned boundaries, not at offsets
+        // relative to their start.
+        assert_eq!(
+            CpuManager::tdx_prefault_chunks(&[
+                (0x1000, 0x2000),
+                (CHUNK - 0x1000, CHUNK + 0x3000),
+                (4 * CHUNK, 2 * CHUNK),
+            ]),
+            vec![
+                (0x1000, 0x2000),
+                (CHUNK - 0x1000, 0x1000),
+                (CHUNK, CHUNK),
+                (2 * CHUNK, 0x2000),
+                (4 * CHUNK, CHUNK),
+                (5 * CHUNK, CHUNK),
+            ]
+        );
+    }
 
     #[test]
     fn test_setlint() {

@@ -306,6 +306,12 @@ pub enum HypervisorCpuError {
     #[error("Failed to initialize TDX memory region")]
     InitializeTdxMemoryRegion(#[source] io::Error),
     ///
+    /// Failed to prefault TDX memory
+    ///
+    #[cfg(feature = "tdx")]
+    #[error("Failed to prefault TDX memory at GPA {0:#x}")]
+    PrefaultTdxMemory(u64, #[source] io::Error),
+    ///
     /// Unknown TDX VM call
     ///
     #[cfg(feature = "tdx")]
@@ -631,6 +637,18 @@ pub trait Vcpu: Send + Sync {
         _size: usize,
         _measure: bool,
     ) -> Result<()> {
+        unimplemented!()
+    }
+    ///
+    /// Map the TD private memory range `[_guest_address, _guest_address +
+    /// _size)` into the Secure-EPT (KVM_PRE_FAULT_MEMORY), so that the guest
+    /// accepting it does not exit to the host for every page. Pages that are
+    /// not backed by private memory are skipped.
+    ///
+    /// Returns the number of bytes mapped.
+    ///
+    #[cfg(feature = "tdx")]
+    fn tdx_prefault_memory(&self, _guest_address: u64, _size: u64) -> Result<u64> {
         unimplemented!()
     }
     ///
