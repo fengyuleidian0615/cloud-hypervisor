@@ -238,6 +238,12 @@ pub enum HypervisorVmError {
     InitializeTdx(#[source] io::Error),
     #[cfg(feature = "tdx")]
     ///
+    /// Error setting the APIC bus frequency of a TDX VM
+    ///
+    #[error("Failed to set TDX APIC bus frequency")]
+    SetTdxApicBusCycles(#[source] io::Error),
+    #[cfg(feature = "tdx")]
+    ///
     /// Error finalizing the TDX configuration on the VM
     ///
     #[error("Failed to finalize TDX")]

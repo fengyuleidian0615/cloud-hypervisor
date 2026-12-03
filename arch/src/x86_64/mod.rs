@@ -1112,8 +1112,10 @@ pub fn configure_vcpu(
             cpuid.push(CpuIdEntry {
                 function: 0x4000_0010,
                 eax: tsc_khz,
-                ebx: 1000000, /* LAPIC resolution of 1ns (freq: 1GHz) is hardcoded in KVM's
-                               * APIC_BUS_CYCLE_NS */
+                // LAPIC bus frequency in kHz. KVM defaults to a resolution of
+                // 1ns (1GHz, APIC_BUS_CYCLE_NS_DEFAULT); for TDX it is set to
+                // 40ns (25MHz) via KVM_CAP_X86_APIC_BUS_CYCLES_NS.
+                ebx: if tdx_enabled { 25_000 } else { 1_000_000 },
                 ..Default::default()
             });
         }

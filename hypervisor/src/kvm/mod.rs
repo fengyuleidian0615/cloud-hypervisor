@@ -130,7 +130,10 @@ pub use kvm_bindings::{
     kvm_userspace_memory_region2,
 };
 #[cfg(feature = "tdx")]
-use kvm_bindings::{KVM_CAP_PRE_FAULT_MEMORY, KVM_X86_TDX_VM, KVMIO, kvm_pre_fault_memory};
+use kvm_bindings::{
+    KVM_CAP_PRE_FAULT_MEMORY, KVM_CAP_X86_APIC_BUS_CYCLES_NS, KVM_X86_TDX_VM, KVMIO,
+    kvm_pre_fault_memory,
+};
 #[cfg(target_arch = "aarch64")]
 use kvm_bindings::{
     KVM_GUESTDBG_USE_HW, KVM_NR_SPSR, KVM_REG_ARM_COPROC_MASK, KVM_REG_ARM_CORE, KVM_REG_ARM64,
@@ -281,6 +284,11 @@ const TDG_VP_VMCALL_SUCCESS: u64 = 0;
 const TDG_VP_VMCALL_INVALID_OPERAND: u64 = 0x8000000000000000;
 #[cfg(feature = "tdx")]
 const TDG_VP_VMCALL_ALIGN_ERROR: u64 = 0x8000000000000002;
+/// APIC bus cycle of a TD. The TDX module virtualizes CPUID.0x15 with a fixed
+/// 25 MHz core crystal clock, which the guest uses as the APIC timer
+/// frequency.
+#[cfg(feature = "tdx")]
+const TDX_APIC_BUS_CYCLES_NS: u64 = 40;
 
 #[cfg(feature = "tdx")]
 ioctl_iowr_nr!(KVM_MEMORY_ENCRYPT_OP, KVMIO, 0xba, raw::c_ulong);
@@ -1525,6 +1533,19 @@ impl vm::Vm for KvmVm {
         mrowner: &[u8; 48],
         mrownerconfig: &[u8; 48],
     ) -> vm::Result<()> {
+        // Make KVM's APIC timer emulation match the APIC timer frequency the
+        // TDX module enumerates to the guest (KVM defaults to 1 ns per bus
+        // cycle). This requires the in-kernel local APIC and must be done
+        // before any vCPU is created.
+        let mut cap = kvm_enable_cap {
+            cap: KVM_CAP_X86_APIC_BUS_CYCLES_NS,
+            ..Default::default()
+        };
+        cap.args[0] = TDX_APIC_BUS_CYCLES_NS;
+        self.fd
+            .enable_cap(&cap)
+            .map_err(|e| vm::HypervisorVmError::SetTdxApicBusCycles(e.into()))?;
+
         let guest_cpuid: Vec<kvm_bindings::kvm_cpuid_entry2> =
             cpuid.iter().map(|e| (*e).into()).collect();
 
